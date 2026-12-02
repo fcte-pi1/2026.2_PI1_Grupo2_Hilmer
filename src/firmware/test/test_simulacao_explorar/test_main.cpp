@@ -176,10 +176,10 @@ static void testar_varios(int largura, int altura, bool start_no_canto_esquerdo)
     TEST_ASSERT_EQUAL(300, chegou);
     printf("  %dx%d: no máximo %d paradas numa mesma célula em 300 labirintos\n", largura,
            altura, max_visitas);
-    // LIMITE_VISITAS do explorar (5): numa corrida normal no 4x4 nunca pode disparar.
-    if (largura == 4 && altura == 4) {
-        TEST_ASSERT_TRUE(max_visitas < 5);
-    }
+    // LIMITE_VISITAS do explorar (6 no 4x4, 8 no 8x4, 9 no 12x4): numa corrida normal
+    // nunca pode disparar, e com folga de pelo menos 2.
+    int limite = largura == 4 ? 6 : largura == 8 ? 8 : 9;
+    TEST_ASSERT_TRUE(max_visitas <= limite - 2);
 }
 
 void test_start_canto_esquerdo_4x4() { testar_varios(4, 4, true); }

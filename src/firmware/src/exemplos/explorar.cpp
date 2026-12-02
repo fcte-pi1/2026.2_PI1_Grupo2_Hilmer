@@ -276,8 +276,10 @@ static Passagens passagens(LARGURA, ALTURA);
 // Quantas vezes o robô parou em cada célula desde o último mapa limpo. Diagnóstico de
 // 01/12: depois de uma curva errada no beco, o mapa e as passagens ficaram errados e o
 // robô ficou indo e voltando entre dois becos por 50 s, com a posição "corrigida" de
-// (0,2) para (2,2) a cada volta. Numa corrida normal nenhuma célula passa de 3 paradas.
-constexpr uint8_t LIMITE_VISITAS = 5;
+// (0,2) para (2,2) a cada volta. Em 3000 labirintos simulados por tamanho, uma corrida
+// normal para no máximo 3 vezes numa célula no 4x4, 4 no 8x4 e 5 no 12x4
+// (test_simulacao_explorar): o limite fica com folga acima disso.
+constexpr uint8_t LIMITE_VISITAS = LARGURA == 4 ? 6 : LARGURA == 8 ? 8 : 9;
 static uint8_t visitas[LARGURA * ALTURA] = {};
 // Lado em uso no mapa. Enquanto a detecção não termina, só a primeira coluna (x = 0) é
 // usada, e nela o lado não muda nada além das laterais, que ficam guardadas na detecção.
