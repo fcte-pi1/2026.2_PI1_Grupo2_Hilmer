@@ -156,3 +156,13 @@ bool imu_ler_giro_z(float &graus_por_segundo) {
     graus_por_segundo = taxa - offset_z;
     return true;
 }
+
+bool imu_reiniciar() {
+    if (barramento == nullptr) {
+        return false;
+    }
+    float offset = offset_z;
+    bool ok = imu_iniciar(*barramento, endereco_imu);
+    offset_z = offset;
+    return ok;
+}
