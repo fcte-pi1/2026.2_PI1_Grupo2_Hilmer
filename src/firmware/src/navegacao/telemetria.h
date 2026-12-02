@@ -30,6 +30,7 @@ struct DadosTelemetria {
     float bateria_pct;
     uint8_t paredes;        // paredes da célula atual, bits de Direcao
     EstadoRobo estado;
+    const char* maze = nullptr;  // opcional: dimensão do labirinto ("4x4", "8x4", "12x4")
 };
 
 // Monta o texto JSON de cada mensagem e numera as mensagens com o "seq".
