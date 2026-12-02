@@ -93,6 +93,7 @@ struct Corrida {
     Resultado resultado;
     int celulas;
     int curvas;
+    int max_visitas;  // mais paradas numa mesma célula (o explorar para em toda célula)
 };
 
 // Roda a exploração. "start_no_canto_esquerdo": o robô começa no canto esquerdo do
@@ -110,10 +111,13 @@ static Corrida explorar(const LabirintoReal &real, bool start_no_canto_esquerdo,
     FloodFill floodfill(mapa);
     int x = 0, y = 0;
     Direcao direcao = NORTE;
-    Corrida c = {CELULAS_DEMAIS, 0, 0};
+    Corrida c = {CELULAS_DEMAIS, 0, 0, 0};
     bool espelhado = !labirinto_a_direita;
+    int visitas[64 * 16] = {};
 
     for (int passo = 0; passo < 200; passo++) {
+        int v = ++visitas[y * L + x];
+        if (v > c.max_visitas) c.max_visitas = v;
         // A posição do mapa, convertida para o real, tem de bater com a do robô.
         if (espelho_x(x, L, espelhado) != rx || y != ry ||
             espelho_direcao(direcao, espelhado) != rdir) {
@@ -158,6 +162,7 @@ static Corrida explorar(const LabirintoReal &real, bool start_no_canto_esquerdo,
 // Objetivo do explorar: o canto oposto ao start, no mapa (L-1, A-1).
 static void testar_varios(int largura, int altura, bool start_no_canto_esquerdo) {
     int chegou = 0;
+    int max_visitas = 0;
     for (uint32_t semente = 1; semente <= 300; semente++) {
         LabirintoReal real = gerar(largura, altura, semente);
         Corrida c = explorar(real, start_no_canto_esquerdo, start_no_canto_esquerdo);
@@ -166,8 +171,15 @@ static void testar_varios(int largura, int altura, bool start_no_canto_esquerdo)
                  (unsigned)semente, c.resultado);
         TEST_ASSERT_EQUAL_MESSAGE(CHEGOU, c.resultado, msg);
         chegou++;
+        if (c.max_visitas > max_visitas) max_visitas = c.max_visitas;
     }
     TEST_ASSERT_EQUAL(300, chegou);
+    printf("  %dx%d: no máximo %d paradas numa mesma célula em 300 labirintos\n", largura,
+           altura, max_visitas);
+    // LIMITE_VISITAS do explorar (5): numa corrida normal no 4x4 nunca pode disparar.
+    if (largura == 4 && altura == 4) {
+        TEST_ASSERT_TRUE(max_visitas < 5);
+    }
 }
 
 void test_start_canto_esquerdo_4x4() { testar_varios(4, 4, true); }

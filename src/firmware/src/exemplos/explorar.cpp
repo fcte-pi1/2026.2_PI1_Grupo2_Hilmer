@@ -54,7 +54,11 @@
 #include "navegacao/telemetria.h"
 #endif
 
-constexpr uint32_t I2C_FREQUENCIA_HZ = 400000;
+// 01/12: a 400 kHz o barramento travou logo depois da largada (ruído dos motores e fios
+// compridos). A 100 kHz ele tolera mais ruído; as leituras do ciclo de 10 ms (três
+// VL53L0X e o MPU6050) levam ~2 ms.
+constexpr uint32_t I2C_FREQUENCIA_HZ = 100000;
+constexpr uint32_t TEMPO_TENTAR_PARADO_MS = 2000;
 constexpr uint32_t PERIODO_MS = 10;
 
 // Cada VL53L0X mede a cada ~20 ms. Sem medida nova por mais que isso, o sensor caiu
@@ -144,7 +148,27 @@ constexpr float CENTRO_DIREITA_MM = 46.0f;
 // mais rápido que 0,3 e deixa margem para atrasos que a simulação não pega.
 constexpr float GANHO_CENTRO = 0.5f;            // graus por mm
 constexpr float INCLINACAO_CENTRO_MAX = 10.0f;  // graus
+// Colado numa parede (desvio de DESVIO_COLADO_MM ou mais): a inclinação pode ir até
+// INCLINACAO_COLADO_MAX. Com 10, encostado na parede da direita o robô ia até a última
+// célula raspando (esquerda 53 mm, direita 39: o sensor da direita achata de perto).
+constexpr float DESVIO_COLADO_MM = 15.0f;
+constexpr float INCLINACAO_COLADO_MAX = 20.0f;  // graus
+constexpr float DESVIO_CEGO_MM = 8.0f;
+// Leitura lateral a mais disso do centro é abertura ou quina vista na diagonal, não parede
+// (folga de 27,7 mm; colado na direita a esquerda lia 49, 27 do centro). Não centraliza
+// por ela.
+constexpr float DESVIO_MAX_CENTRO_MM = 35.0f;
 constexpr float FILTRO_CENTRO = 0.2f;
+// Realinhamento do rumo pelas paredes (centralizacao_realinhar): a cada segundo, esta
+// fração da inclinação pedida passa para o rumo, até REALINHAMENTO_MAX_GRAUS por célula.
+// Diagnóstico de 23/11: depois da curva para a última coluna o rumo ficava torto, a
+// centralização pedia +16 a +19 graus, a correção dos motores ficava no limite (0,20) e o
+// robô ia encostando na direita. Simulado em test_simulacao_reta: com a curva 12 graus
+// torta, sem realinhar terminava a 23,7 mm do centro (colado = 27,7); com, a ~2 mm.
+constexpr float GANHO_REALINHAMENTO = 1.5f;      // por segundo
+// Encostado (desvio de 20 mm ou mais do centro; colado na esquerda dá 22) não realinha.
+constexpr float DESVIO_SEM_REALINHAR_MM = 20.0f;
+constexpr float REALINHAMENTO_MAX_GRAUS = 15.0f;
 // Histórico: 0,30 / 0,32 / 0,24 -> 0,34 / 0,36 / 0,28 -> 0,40 / 0,45 / 0,34, quando as
 // curvas travavam (bateria a 7,2 V e o MPU6050 com contato ruim). Com a bateria cheia e o
 // MPU firme, 0,45 girava 190 graus em 0,6 s (comando "g"): rápido demais para parar no
@@ -174,6 +198,10 @@ constexpr float EQUILIBRIO_MAXIMO = 0.2f;
 // Depois disso para com erro: seguir com a curva incompleta desalinha o mapa.
 constexpr int32_t RECUO_CONTAGENS = 200;      // ~25 mm
 constexpr float VELOCIDADE_RECUO = 0.30f;
+// Ré da reta (travou andando): mais devagar e com um impulso menor que o de arranque
+// (0,45), que deixava a ré brusca (01/12, bateria a 8,2 V). A ré das curvas fica igual.
+constexpr float VELOCIDADE_RECUO_RETA = 0.22f;
+constexpr float ARRANQUE_RECUO_RETA = 0.30f;
 constexpr uint32_t TEMPO_MAX_RECUO_MS = 800;
 // Travamento na reta (encostado numa parede ou preso numa quina): sem andar
 // PROGRESSO_MINIMO_RETA contagens em JANELA_TRAVAMENTO_MS, dá ré curta e retoma a célula.
@@ -183,6 +211,29 @@ constexpr uint32_t JANELA_TRAVAMENTO_MS = 400;
 constexpr int32_t PROGRESSO_MINIMO_RETA = 60;
 constexpr uint32_t CARENCIA_TRAVAMENTO_MS = 300;
 constexpr float FRACAO_CHEGOU_TRAVADO = 0.75f;
+// Encostado numa parede, ré e retomada no mesmo rumo faziam o robô bater de novo no mesmo
+// ponto (vai e volta sem sair). A ré gira o nariz para longe da parede mais perto
+// (GIRO_RECUO_RETA, como a correção do rumo: positivo vira à esquerda) e, ao retomar, o
+// rumo fica DESVIO_RECUO_GRAUS para esse lado por TEMPO_DESVIO_RECUO_MS.
+// Se travar de novo na mesma célula, cada ré gira e desvia mais (até MAX_NIVEL_RECUO
+// vezes os valores abaixo): encostado na parede da direita na última célula, uma ré
+// pequena não bastava e o robô ia e voltava no mesmo lugar.
+// 01/12: com 0,12 / 12 graus / até 3 vezes, na terceira ré uma roda ia a -0,66 e o robô
+// girava bruscamente e perdia a posição no mapa. Mais suave e só até 2 vezes.
+constexpr float GIRO_RECUO_RETA = 0.05f;
+constexpr float DESVIO_RECUO_GRAUS = 8.0f;
+constexpr uint32_t TEMPO_DESVIO_RECUO_MS = 500;
+constexpr int MAX_NIVEL_RECUO = 2;
+// Ré com os dois lados abertos (quina que os sensores laterais não veem): gira para o lado
+// do rumo pedido, ou reta se o robô já está no rumo (sentido_re_lados_abertos).
+constexpr float ZONA_RE_RUMO_GRAUS = 2.0f;
+// Reforço da velocidade da reta (reforco_reta). Andando normal a 0,26 são ~1000 a 1250
+// contagens/s (400 a 500 em 400 ms); abaixo de REFORCO_ALVO_CONTAGENS_S a velocidade sobe,
+// até VELOCIDADE_RETA + REFORCO_MAXIMO. Com a bateria cheia não entra.
+constexpr float REFORCO_ALVO_CONTAGENS_S = 800.0f;
+constexpr float REFORCO_GANHO_POR_S = 0.3f;
+constexpr float REFORCO_MAXIMO = 0.12f;
+constexpr uint32_t REFORCO_JANELA_MS = 100;
 constexpr uint32_t TEMPO_PARADO_MS = 500;
 constexpr float QUEDA_L298N_V = 2.0f;
 // Impulso para tirar a roda da inércia no começo de cada movimento. Era 0,60 por 200 ms:
@@ -222,6 +273,12 @@ static DeteccaoLado deteccao(ALTURA);
 // Passagens por onde o robô já andou: com parede logo na frente numa delas, ele está mais
 // adiante do que contou (navegacao/passagens).
 static Passagens passagens(LARGURA, ALTURA);
+// Quantas vezes o robô parou em cada célula desde o último mapa limpo. Diagnóstico de
+// 01/12: depois de uma curva errada no beco, o mapa e as passagens ficaram errados e o
+// robô ficou indo e voltando entre dois becos por 50 s, com a posição "corrigida" de
+// (0,2) para (2,2) a cada volta. Numa corrida normal nenhuma célula passa de 3 paradas.
+constexpr uint8_t LIMITE_VISITAS = 5;
+static uint8_t visitas[LARGURA * ALTURA] = {};
 // Lado em uso no mapa. Enquanto a detecção não termina, só a primeira coluna (x = 0) é
 // usada, e nela o lado não muda nada além das laterais, que ficam guardadas na detecção.
 static bool labirinto_a_direita = (LADO_CONFIGURADO != LADO_DESCONHECIDO ? LADO_CONFIGURADO
@@ -387,6 +444,94 @@ static void guardar_corrida_anterior() {
     memoria.putBytes("anterior", lidos, tamanho);
 }
 
+// ---------------------------------------------------------------------------
+// Diagnóstico das retas: o registro guarda as leituras com o robô parado no fim de cada
+// célula; isto guarda o que aconteceu durante o movimento (laterais mínima e máxima,
+// inclinação de centralização e correção dos motores), para entender por que o robô ia
+// encostado na parede direita. Só observa: não muda o comportamento. Comando "x".
+struct __attribute__((packed)) DiagnosticoReta {
+    uint8_t x;
+    uint8_t y;
+    uint8_t direcao;
+    uint8_t impulsos;
+    uint8_t res;
+    uint16_t esquerda_min;   // só leituras com parede (abaixo do limiar lateral)
+    uint16_t esquerda_max;
+    uint16_t direita_min;
+    uint16_t direita_max;
+    int8_t inclinacao_min;   // graus (centralização), negativo: para a direita
+    int8_t inclinacao_max;
+    uint8_t correcao_max;    // maior |correção| nos motores, em centésimos (limite 20)
+    int8_t realinhamento;    // graus que o rumo foi corrigido pelas paredes nesta reta
+    uint16_t t_ds;
+};
+constexpr int MAX_DIAGNOSTICOS = 60;
+static DiagnosticoReta diagnosticos[MAX_DIAGNOSTICOS];
+static int total_diagnosticos = 0;
+static DiagnosticoReta diag_atual;
+
+static void diag_comecar(int x, int y, int direcao_indice) {
+    diag_atual = {};
+    diag_atual.x = (uint8_t)x;
+    diag_atual.y = (uint8_t)y;
+    diag_atual.direcao = (uint8_t)direcao_indice;
+    diag_atual.esquerda_min = diag_atual.direita_min = 0xFFFF;
+    diag_atual.inclinacao_min = 127;
+    diag_atual.inclinacao_max = -128;
+}
+
+static void diag_amostra(uint16_t esquerda, uint16_t direita, uint16_t limiar, float inclinacao,
+                         float correcao) {
+    if (esquerda <= limiar) {
+        if (esquerda < diag_atual.esquerda_min) diag_atual.esquerda_min = esquerda;
+        if (esquerda > diag_atual.esquerda_max) diag_atual.esquerda_max = esquerda;
+    }
+    if (direita <= limiar) {
+        if (direita < diag_atual.direita_min) diag_atual.direita_min = direita;
+        if (direita > diag_atual.direita_max) diag_atual.direita_max = direita;
+    }
+    int graus = (int)lroundf(inclinacao);
+    if (graus < diag_atual.inclinacao_min) diag_atual.inclinacao_min = (int8_t)graus;
+    if (graus > diag_atual.inclinacao_max) diag_atual.inclinacao_max = (int8_t)graus;
+    int c = (int)lroundf(fabsf(correcao) * 100.0f);
+    if (c > diag_atual.correcao_max) diag_atual.correcao_max = (uint8_t)(c > 255 ? 255 : c);
+}
+
+static void diag_salvar(uint16_t t_ds, float realinhamento_graus) {
+    if (total_diagnosticos >= MAX_DIAGNOSTICOS) {
+        return;
+    }
+    diag_atual.t_ds = t_ds;
+    diag_atual.realinhamento = (int8_t)lroundf(realinhamento_graus);
+    diagnosticos[total_diagnosticos++] = diag_atual;
+    memoria.putBytes("diag", diagnosticos, total_diagnosticos * sizeof(DiagnosticoReta));
+}
+
+static void imprimir_diagnostico() {
+    size_t tamanho = memoria.getBytesLength("diag");
+    int n = tamanho / sizeof(DiagnosticoReta);
+    if (n > MAX_DIAGNOSTICOS) n = MAX_DIAGNOSTICOS;
+    DiagnosticoReta lidos[MAX_DIAGNOSTICOS];
+    memoria.getBytes("diag", lidos, n * sizeof(DiagnosticoReta));
+    static const char *DIR[] = {"N", "L", "S", "O"};
+    Serial.printf("\n===== Diagnóstico das retas: %d =====\n", n);
+    Serial.println("  t(s)  saiu de  dir | esquerda min-max | direita min-max | inclinação | "
+                   "correção máx | rumo corrigido | impulsos rés");
+    for (int i = 0; i < n; i++) {
+        const DiagnosticoReta &d = lidos[i];
+        char e[16], dd[16];
+        if (d.esquerda_min == 0xFFFF) snprintf(e, sizeof(e), "   sem parede");
+        else snprintf(e, sizeof(e), "%5u - %5u", d.esquerda_min, d.esquerda_max);
+        if (d.direita_min == 0xFFFF) snprintf(dd, sizeof(dd), "   sem parede");
+        else snprintf(dd, sizeof(dd), "%5u - %5u", d.direita_min, d.direita_max);
+        Serial.printf("%6.1f   (%d,%d)    %s  |  %s   |  %s  | %+3d a %+3d | %4.2f (lim 0,20) | "
+                      "%+4d graus | %u %u\n",
+                      d.t_ds / 10.0f, d.x, d.y, DIR[d.direcao & 3], e, dd, d.inclinacao_min,
+                      d.inclinacao_max, d.correcao_max / 100.0f, d.realinhamento, d.impulsos,
+                      d.res);
+    }
+}
+
 static void imprimir_registro(const char *chave = "log", const char *titulo = "Última corrida") {
     size_t tamanho = memoria.getBytesLength(chave);
     int n = tamanho / sizeof(RegistroCelula);
@@ -418,10 +563,10 @@ static int32_t contagem_andada() {
 
 // Manda a velocidade aos motores. Logo depois de sair do repouso, cada roda que
 // deve girar recebe pelo menos VELOCIDADE_ARRANQUE, no mesmo sentido.
-static void comandar(float esquerdo, float direito) {
+static void comandar(float esquerdo, float direito, float arranque = VELOCIDADE_ARRANQUE) {
     if (millis() - inicio_movimento < TEMPO_ARRANQUE_MS) {
-        esquerdo = copysignf(fmaxf(fabsf(esquerdo), VELOCIDADE_ARRANQUE), esquerdo);
-        direito = copysignf(fmaxf(fabsf(direito), VELOCIDADE_ARRANQUE), direito);
+        esquerdo = copysignf(fmaxf(fabsf(esquerdo), arranque), esquerdo);
+        direito = copysignf(fmaxf(fabsf(direito), arranque), direito);
     }
     motores_definir_velocidade(esquerdo, direito);
 }
@@ -527,6 +672,8 @@ static bool comando_start() {
             apertou = true;
         } else if (comando == 'r') {
             imprimir_registro();
+        } else if (comando == 'x') {
+            imprimir_diagnostico();
         } else if (comando == 'p') {
             imprimir_registro("anterior", "Corrida anterior");
         } else if (comando == 'c') {
@@ -600,6 +747,7 @@ static bool comando_start() {
 
 // Inclinação do rumo, em graus, para levar o robô ao centro do corredor pelas paredes
 // laterais. Positivo: perto demais da parede da direita, então inclina para a esquerda.
+static float realinhamento_reta = 0.0f;  // quanto o rumo já mudou nesta célula
 static DetectorTravamento travamento_reta(JANELA_TRAVAMENTO_MS, PROGRESSO_MINIMO_RETA,
                                           CARENCIA_TRAVAMENTO_MS);
 static int32_t contagem_inicio_recuo_reta = 0;
@@ -607,10 +755,29 @@ static int32_t contagem_inicio_recuo_reta = 0;
 // nem as contagens por célula.
 static bool trecho_travou = false;
 
+// Lado para onde o nariz deve ir para se afastar da parede mais perto: +1 esquerda,
+// -1 direita. Compara cada lateral com o próprio centro (os sensores leem diferente).
+static float lado_longe_da_parede() {
+    float folga_esquerda = (float)distancias.esquerda - CENTRO_ESQUERDA_MM;
+    float folga_direita = (float)distancias.direita - CENTRO_DIREITA_MM;
+    return folga_direita < folga_esquerda ? 1.0f : -1.0f;
+}
+
+static float sentido_desvio_reta = 0.0f;  // +1 esquerda, -1 direita, 0 sem desvio
+static int res_na_celula = 0;  // rés da reta nesta célula (aumenta o giro e o desvio)
+
+static float nivel_recuo() {
+    return (float)(res_na_celula < MAX_NIVEL_RECUO ? res_na_celula : MAX_NIVEL_RECUO);
+}
+static uint32_t inicio_desvio_reta = 0;
+
+static const CalibracaoCentro CENTRO = {CENTRO_ESQUERDA_MM, CENTRO_DIREITA_MM,
+                                        LIMIAR_LATERAL_MM,  GANHO_CENTRO,
+                                        INCLINACAO_CENTRO_MAX, DESVIO_COLADO_MM,
+                                        INCLINACAO_COLADO_MAX, DESVIO_CEGO_MM,
+                                        DESVIO_MAX_CENTRO_MM};
+
 static float inclinacao_centro() {
-    static const CalibracaoCentro CENTRO = {CENTRO_ESQUERDA_MM, CENTRO_DIREITA_MM,
-                                            LIMIAR_LATERAL_MM, GANHO_CENTRO,
-                                            INCLINACAO_CENTRO_MAX};
     return centralizacao_inclinacao(distancias.esquerda, distancias.direita, CENTRO);
 }
 
@@ -631,9 +798,19 @@ static void comecar_celula() {
     inclinacao_filtrada = 0.0f;
     inicio_movimento = millis();
     travamento_reta.reiniciar(millis(), 0);
+    realinhamento_reta = 0.0f;
+    diag_comecar(pos_x, pos_y, indice(direcao));
     trecho_travou = false;
+    sentido_desvio_reta = 0.0f;
+    res_na_celula = 0;
     estado = ANDANDO;
 }
+
+// Reforço da velocidade da reta (fica entre as células: bateria e atrito não mudam de uma
+// célula para a outra).
+static float reforco = 0.0f;
+static uint32_t reforco_t_ms = 0;
+static int32_t reforco_contagem = 0;
 
 static void andar() {
     bool parede = distancias.frente < LIMIAR_FRENTE_MM;
@@ -643,7 +820,17 @@ static void andar() {
         parar(PARADO_CELULA);
         return;
     }
-    if (travamento_reta.atualizar(millis(), contagem_andada())) {
+    DetectorTravamento::Acao acao = travamento_reta.decidir(millis(), contagem_andada());
+    if (acao == DetectorTravamento::IMPULSO) {
+        // Parou de avançar: primeiro só um impulso de arranque, sem ré. Muitas vezes a roda
+        // só perdeu força (atrito, bateria mais baixa) e não está presa; a ré nesses casos
+        // fazia o robô ir para a frente e para trás sem motivo.
+        Serial.printf("Reta perdeu força em %ld de %ld contagens: impulso (reforço %.2f).\n",
+                      (long)contagem_andada(), (long)contagens_por_celula, reforco);
+        inicio_movimento = millis();
+        if (diag_atual.impulsos < 255) diag_atual.impulsos++;
+    } else if (acao == DetectorTravamento::RE) {
+        if (diag_atual.res < 255) diag_atual.res++;
         Serial.printf("Reta travou em %ld de %ld contagens (frente %u, direita %u, esquerda %u).\n",
                       (long)contagem_andada(), (long)contagens_por_celula, distancias.frente,
                       distancias.direita, distancias.esquerda);
@@ -658,6 +845,17 @@ static void andar() {
         }
         // Ré curta sem zerar os encoders: a contagem da célula desconta a ré sozinha.
         motores_frear();
+        bool esquerda_aberta = distancias.esquerda > CENTRO_ESQUERDA_MM + DESVIO_MAX_CENTRO_MM;
+        bool direita_aberta = distancias.direita > CENTRO_DIREITA_MM + DESVIO_MAX_CENTRO_MM;
+        if (esquerda_aberta && direita_aberta) {
+            // Os laterais não veem a quina: o lado vem do rumo (01/12: em (1,2) com
+            // esquerda 215 e direita 398 o robô girava para o lado oposto).
+            sentido_desvio_reta = sentido_re_lados_abertos(
+                rumo + inclinacao_filtrada - angulo, ZONA_RE_RUMO_GRAUS);
+        } else {
+            sentido_desvio_reta = lado_longe_da_parede();
+        }
+        res_na_celula++;
         contagem_inicio_recuo_reta = contagem_andada();
         inicio_recuo = millis();
         inicio_movimento = millis();
@@ -666,8 +864,37 @@ static void andar() {
     }
     // Correção positiva: o robô desviou para a direita e precisa virar para a esquerda.
     inclinacao_filtrada += FILTRO_CENTRO * (inclinacao_centro() - inclinacao_filtrada);
-    float correcao = pid_rumo.atualizar(rumo + inclinacao_filtrada, angulo);
-    comandar(VELOCIDADE_RETA - correcao, VELOCIDADE_RETA + correcao);
+    // Colado numa parede, ou nesta célula depois de travar (ré e retomada), a inclinação
+    // não mostra rumo torto: não realinha.
+    if (!trecho_travou &&
+        centralizacao_pode_realinhar(distancias.esquerda, distancias.direita, CENTRO,
+                                     DESVIO_SEM_REALINHAR_MM)) {
+        rumo = centralizacao_realinhar(rumo, inclinacao_filtrada, PERIODO_MS / 1000.0f,
+                                       GANHO_REALINHAMENTO, realinhamento_reta,
+                                       REALINHAMENTO_MAX_GRAUS);
+    }
+    float desvio = 0.0f;
+    if (sentido_desvio_reta != 0.0f && millis() - inicio_desvio_reta < TEMPO_DESVIO_RECUO_MS) {
+        desvio = DESVIO_RECUO_GRAUS * nivel_recuo() * sentido_desvio_reta;  // depois da ré
+    }
+    // Reforço: mede a velocidade a cada REFORCO_JANELA_MS (depois do arranque).
+    uint32_t agora = millis();
+    if (agora - inicio_movimento < CARENCIA_TRAVAMENTO_MS) {
+        reforco_t_ms = agora;
+        reforco_contagem = contagem_andada();
+    } else if (agora - reforco_t_ms >= REFORCO_JANELA_MS) {
+        float dt = (agora - reforco_t_ms) / 1000.0f;
+        float v = (contagem_andada() - reforco_contagem) / dt;
+        reforco = reforco_reta(reforco, v, REFORCO_ALVO_CONTAGENS_S, REFORCO_GANHO_POR_S,
+                               REFORCO_MAXIMO, dt);
+        reforco_t_ms = agora;
+        reforco_contagem = contagem_andada();
+    }
+    float velocidade = VELOCIDADE_RETA + reforco;
+    float correcao = pid_rumo.atualizar(rumo + inclinacao_filtrada + desvio, angulo);
+    diag_amostra(distancias.esquerda, distancias.direita, LIMIAR_LATERAL_MM, inclinacao_filtrada,
+                 correcao);
+    comandar(velocidade - correcao, velocidade + correcao);
 }
 
 // Com o robô parado depois da célula: ajusta quanto ele anda depois do freio.
@@ -798,7 +1025,9 @@ static void recuar_reta() {
         parar(PARADO_RECUO_RETA);
         return;
     }
-    comandar(-VELOCIDADE_RECUO, -VELOCIDADE_RECUO);
+    // Ré girando o nariz para longe da parede (mesmo sinal da correção do rumo).
+    float giro = GIRO_RECUO_RETA * nivel_recuo() * sentido_desvio_reta;
+    comandar(-VELOCIDADE_RECUO_RETA - giro, -VELOCIDADE_RECUO_RETA + giro, ARRANQUE_RECUO_RETA);
 }
 
 // Depois da ré da reta: volta a andar a mesma célula, com o impulso de arranque. Com
@@ -806,6 +1035,7 @@ static void recuar_reta() {
 static void retomar_reta() {
     pid_rumo.zerar();
     inicio_movimento = millis();
+    inicio_desvio_reta = millis();
     travamento_reta.reiniciar(millis(), contagem_andada());
     estado = ANDANDO;
 }
@@ -1148,6 +1378,37 @@ static void tarefa_wifi(void *) {
 // alguns instantes). Em vez de encerrar: freia, tenta iniciar de novo só esse sensor e,
 // se ele voltar, segue do mesmo estado. Os prazos (curva, ré, alinhamento, parado)
 // andam junto com a pausa, e o motor volta com o impulso de arranque.
+// Destrava o barramento I2C. Diagnóstico de 01/12: logo depois da largada o I2C travou
+// (todas as leituras com ESP_ERR_INVALID_STATE, sensor da esquerda sem medida) e só o
+// reset da placa resolvia: iniciar os sensores de novo não adianta com o driver travado.
+// Um escravo que ficou no meio de um byte segura o SDA em nível baixo; 9 pulsos no SCL e
+// uma condição de STOP o liberam. Depois reinicia o driver e o MPU6050 e o INA219.
+static void destravar_i2c() {
+    Wire.end();
+    pinMode(Pinos::I2C_SDA, INPUT_PULLUP);
+    pinMode(Pinos::I2C_SCL, OUTPUT_OPEN_DRAIN);
+    digitalWrite(Pinos::I2C_SCL, HIGH);
+    delayMicroseconds(5);
+    for (int i = 0; i < 9; i++) {
+        digitalWrite(Pinos::I2C_SCL, LOW);
+        delayMicroseconds(5);
+        digitalWrite(Pinos::I2C_SCL, HIGH);
+        delayMicroseconds(5);
+    }
+    pinMode(Pinos::I2C_SDA, OUTPUT_OPEN_DRAIN);
+    digitalWrite(Pinos::I2C_SDA, LOW);
+    delayMicroseconds(5);
+    digitalWrite(Pinos::I2C_SCL, HIGH);
+    delayMicroseconds(5);
+    digitalWrite(Pinos::I2C_SDA, HIGH);
+    delayMicroseconds(5);
+    Wire.begin(Pinos::I2C_SDA, Pinos::I2C_SCL, I2C_FREQUENCIA_HZ);
+    bool imu_ok = imu_reiniciar();
+    bool energia_ok = energia_iniciar(Wire);
+    Serial.printf("I2C destravado: MPU6050 %s, INA219 %s.\n", imu_ok ? "ok" : "sem resposta",
+                  energia_ok ? "ok" : "sem resposta");
+}
+
 static bool recuperar_sensores() {
     motores_frear();
     uint32_t inicio_pausa = millis();
@@ -1162,8 +1423,14 @@ static bool recuperar_sensores() {
     }
     // Tenta de novo a cada TEMPO_TENTAR_SENSOR_MS, parado, até o sensor voltar. Só sai sem
     // ele pelo BOOT (parar) ou com a bateria baixa.
-    for (;;) {
-        falhas_distancia = iniciar_distancia(false);
+    for (int tentativa = 0;; tentativa++) {
+        if (tentativa == 0) {
+            falhas_distancia = iniciar_distancia(false);
+        } else {
+            // Não voltou só reiniciando o sensor: destrava o barramento e inicia os três.
+            destravar_i2c();
+            falhas_distancia = iniciar_distancia(true);
+        }
         if (falhas_distancia == 0) {
             break;
         }
@@ -1396,6 +1663,29 @@ static void esquecer_mapa(const char *motivo) {
     registrar(MAPA_ESQUECIDO, 0);
 }
 
+// Robô perdido (parando muitas vezes na mesma célula): o mapa e as passagens podem estar
+// errados juntos, e as passagens "corrigem" a posição para o lugar errado. Esquece os dois
+// e recomeça a contagem de visitas.
+static void esquecer_tudo(const char *motivo) {
+    passagens.limpar();
+    memset(visitas, 0, sizeof(visitas));
+    esquecer_mapa(motivo);
+}
+
+static void contar_visita() {
+    int i = pos_y * LARGURA + pos_x;
+    if (i < 0 || i >= LARGURA * ALTURA) {
+        return;
+    }
+    if (visitas[i] < 255) {
+        visitas[i]++;
+    }
+    if (visitas[i] >= LIMITE_VISITAS) {
+        Serial.printf("Parou %u vezes em (%d,%d): robô perdido.\n", visitas[i], pos_x, pos_y);
+        esquecer_tudo("robô perdido");
+    }
+}
+
 // Parado com parede logo na frente numa passagem que o robô já percorreu: ele andou mais
 // do que contou (aconteceu ao voltar de um beco depois da meia-volta). Avança a posição
 // até a primeira célula sem passagem conhecida à frente. Retorna as células corrigidas.
@@ -1416,6 +1706,7 @@ static int corrigir_posicao() {
 }
 
 static void chegou_na_celula() {
+    diag_salvar((uint16_t)((millis() - inicio_corrida) / 100), realinhamento_reta);
     int celulas = celulas_no_trecho();
     if (celulas == 0 && corrigir_posicao() > 0) {
         // Contou zero, mas a parede está numa passagem conhecida: já está em outra célula,
@@ -1433,6 +1724,7 @@ static void chegou_na_celula() {
         decidir(true);
         return;
     }
+    contar_visita();
     if (celulas > 1) {
         // Passou de células sem parar (os encoders contaram mais de 1,5 célula): a posição
         // acompanha a contagem. As paredes laterais dessas células ficam sem marcar.
@@ -1479,6 +1771,9 @@ void setup() {
     }
     if (memoria.getBytesLength("log") > 0) {
         imprimir_registro();
+    }
+    if (memoria.getBytesLength("diag") > 0) {
+        imprimir_diagnostico();
     }
     // Volta com a calibração da última corrida, se ela estiver dentro da faixa.
     int32_t salvo = memoria.getInt("celula", CONTAGENS_POR_CELULA);
@@ -1553,7 +1848,14 @@ void loop() {
     if (comando_start()) {
         if (estado == AGUARDANDO || estado == CHEGOU || estado == ERRO) {
             // Recomeça do start, mas guarda o mapa: numa segunda corrida o robô já
-            // conhece as paredes e vai pelo caminho mais curto.
+            // conhece as paredes e vai pelo caminho mais curto. Só se a corrida anterior
+            // chegou ao objetivo: parada no meio (erro, botão, perdido), o mapa e as
+            // passagens podem estar errados.
+            if (estado != CHEGOU) {
+                passagens.limpar();
+                labirinto = Labirinto(LARGURA, ALTURA);
+            }
+            memset(visitas, 0, sizeof(visitas));
             pos_x = 0;
             pos_y = 0;
             direcao = NORTE;
@@ -1561,18 +1863,26 @@ void loop() {
             total_registros = 0;
             guardar_corrida_anterior();
             memoria.remove("log");
+            memoria.remove("diag");
+            total_diagnosticos = 0;
             inicio_corrida = millis();
+            falhas_distancia = distancia_falhas(IDADE_MAXIMA_DISTANCIA_MS);
+            if (falhas_distancia != 0) {
+                // Robô parado: dá para tentar iniciar os sensores de novo. Se não voltar,
+                // o I2C pode ter travado (01/12, com o robô parado depois de mexer nos
+                // fios): destrava e inicia os três. A bateria é lida depois, pelo mesmo I2C.
+                imprimir_falhas(falhas_distancia);
+                Serial.println("Iniciando os sensores de distância de novo.");
+                falhas_distancia = iniciar_distancia(false);
+                if (falhas_distancia != 0) {
+                    destravar_i2c();
+                    falhas_distancia = iniciar_distancia(true);
+                }
+            }
             if (!bateria_ok()) {
                 // Sem USB, o LED piscando rápido e o registro mostram o motivo.
                 encerrar(FIM_BATERIA, ERRO, "Bateria abaixo de 6,6 V. Recarregue antes de usar.");
                 return;
-            }
-            falhas_distancia = distancia_falhas(IDADE_MAXIMA_DISTANCIA_MS);
-            if (falhas_distancia != 0) {
-                // Robô parado: dá para tentar iniciar os sensores de novo.
-                imprimir_falhas(falhas_distancia);
-                Serial.println("Iniciando os sensores de distância de novo.");
-                falhas_distancia = iniciar_distancia(false);
             }
             if (falhas_distancia != 0) {
                 encerrar(FIM_SENSOR, ERRO,
@@ -1610,8 +1920,20 @@ void loop() {
     }
 
     switch (estado) {
-    case AGUARDANDO:
+    case AGUARDANDO: {
+        // Parado esperando o start: se algum sensor parar de medir (I2C travado depois de
+        // mexer no robô), destrava sozinho a cada TEMPO_TENTAR_PARADO_MS, para o BOOT já
+        // largar com tudo funcionando.
+        static uint32_t ultima_tentativa = 0;
+        if (distancia_falhas(IDADE_MAXIMA_DISTANCIA_MS) != 0 &&
+            millis() - ultima_tentativa > TEMPO_TENTAR_PARADO_MS) {
+            ultima_tentativa = millis();
+            Serial.println("Parado: sensor sem medida, destravando o I2C.");
+            destravar_i2c();
+            iniciar_distancia(true);
+        }
         break;
+    }
     case CHEGOU:
         // LED piscando devagar: objetivo atingido.
         digitalWrite(Pinos::LED_STATUS, (millis() / 500) % 2);
