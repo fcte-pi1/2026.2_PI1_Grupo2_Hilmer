@@ -81,18 +81,18 @@ int Telemetria::calibracao(uint32_t t_ms, bool ok, char* saida, size_t tamanho) 
     return montar("event", t_ms, campos, saida, tamanho);
 }
 
-int Telemetria::inicio(uint32_t t_ms, float bateria_pct, const char* maze, char* saida, size_t tamanho) {
+int Telemetria::inicio(uint32_t t_ms, float bateria_pct, char* saida, size_t tamanho,
+                       const char* labirinto) {
     char campos[96];
-    if (maze != nullptr && maze[0] != '\0') {
-        snprintf(campos, sizeof(campos), "\"event\":\"RUN_START\",\"battery_pct\":%.1f,\"maze\":\"%s\"", bateria_pct, maze);
+    if (labirinto != nullptr && labirinto[0] != '\0') {
+        snprintf(campos, sizeof(campos),
+                 "\"event\":\"RUN_START\",\"maze\":\"%s\",\"battery_pct\":%.1f", labirinto,
+                 bateria_pct);
     } else {
-        snprintf(campos, sizeof(campos), "\"event\":\"RUN_START\",\"battery_pct\":%.1f", bateria_pct);
+        snprintf(campos, sizeof(campos), "\"event\":\"RUN_START\",\"battery_pct\":%.1f",
+                 bateria_pct);
     }
     return montar("event", t_ms, campos, saida, tamanho);
-}
-
-int Telemetria::inicio(uint32_t t_ms, float bateria_pct, char* saida, size_t tamanho) {
-    return inicio(t_ms, bateria_pct, nullptr, saida, tamanho);
 }
 
 int Telemetria::objetivo(uint32_t t_ms, int x, int y, char* saida, size_t tamanho) {
