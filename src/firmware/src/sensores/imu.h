@@ -17,6 +17,10 @@ bool imu_iniciar(TwoWire &wire, uint8_t endereco = IMU_ENDERECO_PADRAO);
 // Retorna false se o robô se mexeu durante a medição; nesse caso o offset anterior é mantido.
 bool imu_calibrar();
 
+// Configura o MPU6050 de novo (depois de o barramento I2C travar ou o módulo perder a
+// alimentação, ele volta em modo sleep) mantendo o offset já calibrado.
+bool imu_reiniciar();
+
 // Velocidade angular no eixo Z, em graus/s, já sem o offset.
 // Positivo é giro anti-horário visto de cima (para a esquerda), com o módulo
 // montado com o componente para cima. Retorna false se a leitura falhar.
