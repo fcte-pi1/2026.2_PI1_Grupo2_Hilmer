@@ -43,6 +43,27 @@ void test_contagem_negativa_conta_igual() {
     TEST_ASSERT_EQUAL(1, contagem_celulas(l, CELULA));
 }
 
+// 02/12 (8x4): parado ~80 mm além do centro (frente 145), andou 0,45 célula até a parede
+// (frente 62): está na célula seguinte. No 4x4: frente de 133 para 51.
+void test_adiantado_ate_a_parede_conta_uma_celula() {
+    LeituraTrecho l = {620, 1377, 145, 62, true};
+    TEST_ASSERT_EQUAL(1, contagem_celulas(l, 180.0f));
+    LeituraTrecho l2 = {640, 1411, 133, 51, true};
+    TEST_ASSERT_EQUAL(1, contagem_celulas(l2, 180.0f));
+}
+
+// Parede logo na frente, quase sem sair do lugar (0,2 célula): continua sendo 0.
+void test_parede_logo_na_frente_continua_zero() {
+    LeituraTrecho l = {280, 1400, 90, 55, true};
+    TEST_ASSERT_EQUAL(0, contagem_celulas(l, 180.0f));
+}
+
+// Sem parar pela parede (parou pela contagem), 0,45 célula continua arredondando para 0.
+void test_sem_parede_meia_celula_continua_zero() {
+    LeituraTrecho l = {620, 1377, CONTAGEM_SEM_LEITURA, CONTAGEM_SEM_LEITURA, false};
+    TEST_ASSERT_EQUAL(0, contagem_celulas(l, 180.0f));
+}
+
 void test_equilibrio_reduz_a_roda_adiantada() {
     // Esquerda andou 20 contagens a mais (em módulo): c > 0 reduz a esquerda.
     TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.2f, equilibrio_rodas(-120, 100, 0.01f, 0.3f));
@@ -76,6 +97,9 @@ int main() {
     RUN_TEST(test_encoder_solto_com_a_parede_perto_vale_a_frente);
     RUN_TEST(test_encoder_solto_sem_parede_perto_fica_zero);
     RUN_TEST(test_contagem_negativa_conta_igual);
+    RUN_TEST(test_adiantado_ate_a_parede_conta_uma_celula);
+    RUN_TEST(test_parede_logo_na_frente_continua_zero);
+    RUN_TEST(test_sem_parede_meia_celula_continua_zero);
     RUN_TEST(test_equilibrio_reduz_a_roda_adiantada);
     RUN_TEST(test_equilibrio_limitado);
     RUN_TEST(test_fatores_so_aceleram_a_roda_atrasada);

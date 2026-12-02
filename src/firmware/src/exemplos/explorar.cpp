@@ -59,6 +59,11 @@
 // VL53L0X e o MPU6050) levam ~2 ms.
 constexpr uint32_t I2C_FREQUENCIA_HZ = 100000;
 constexpr uint32_t TEMPO_TENTAR_PARADO_MS = 2000;
+// Calibração do giroscópio: até TENTATIVAS_CALIBRACAO_NORMAL tentativas com a variação
+// normal; depois aceita a folgada, para nunca ficar preso no setup.
+constexpr int TENTATIVAS_CALIBRACAO_NORMAL = 10;
+constexpr float VARIACAO_CALIBRACAO_NORMAL = 2.0f;   // graus/s
+constexpr float VARIACAO_CALIBRACAO_FOLGADA = 4.0f;  // graus/s
 constexpr uint32_t PERIODO_MS = 10;
 
 // Cada VL53L0X mede a cada ~20 ms. Sem medida nova por mais que isso, o sensor caiu
@@ -75,7 +80,12 @@ constexpr uint32_t TEMPO_TESTE_GIRO_MS = 600;  // comando "g": giro curto no lug
 // Tamanho do labirinto, visto do start: ALTURA é o número de células para a frente
 // do robô e LARGURA para o lado em que o labirinto continua. Por enquanto a ALTURA
 // vai até 4 (LABIRINTO_MAX_ALTURA): o robô sai virado para o lado curto.
-constexpr int LARGURA = 4;
+// A largura vem do ambiente de gravação: exemplo_explorar_4x4 ou exemplo_explorar_8x4
+// (-DLARGURA_LABIRINTO). Sem ela (exemplo_explorar), 4x4.
+#ifndef LARGURA_LABIRINTO
+#define LARGURA_LABIRINTO 4
+#endif
+constexpr int LARGURA = LARGURA_LABIRINTO;
 constexpr int ALTURA = 4;
 // Lado em que o labirinto continua a partir do start. LADO_DESCONHECIDO: o robô descobre
 // sozinho (navegacao/deteccao_lado): a borda externa nunca tem abertura, então a primeira
@@ -202,6 +212,10 @@ constexpr float VELOCIDADE_RECUO = 0.30f;
 // (0,45), que deixava a ré brusca (01/12, bateria a 8,2 V). A ré das curvas fica igual.
 constexpr float VELOCIDADE_RECUO_RETA = 0.22f;
 constexpr float ARRANQUE_RECUO_RETA = 0.30f;
+// Arranque depois de travar na reta (impulso e retomada depois da ré): um pouco menor que
+// o normal (0,45), para não bater forte de novo na quina (02/12). A largada e o começo
+// de cada célula continuam com VELOCIDADE_ARRANQUE.
+constexpr float ARRANQUE_DEPOIS_DE_TRAVAR = 0.38f;
 constexpr uint32_t TEMPO_MAX_RECUO_MS = 800;
 // Travamento na reta (encostado numa parede ou preso numa quina): sem andar
 // PROGRESSO_MINIMO_RETA contagens em JANELA_TRAVAMENTO_MS, dá ré curta e retoma a célula.
@@ -624,6 +638,15 @@ static bool bateria_ok() {
     return bateria_estado(tensao) != BATERIA_BLOQUEADA;
 }
 
+// Parede lateral para o mapa: só se a leitura cabe numa parede da própria célula. Com
+// ~27,7 mm de folga, a esquerda nunca passa de ~50 mm e a direita de ~74 mm com parede
+// (centros 22 e 46). Leituras acima disso e abaixo de LIMIAR_LATERAL_MM são o sensor
+// vendo a quina de uma abertura na diagonal, com o robô fora do centro (02/12: esquerda
+// 78 e 86 marcadas como parede fecharam o caminho, "sem caminho" e o robô se perdeu).
+// Em todas as corridas registradas, nenhuma parede de verdade foi lida nessa faixa.
+constexpr uint16_t LIMIAR_PAREDE_ESQUERDA_MAPA_MM = 60;
+constexpr uint16_t LIMIAR_PAREDE_DIREITA_MAPA_MM = 85;
+
 static bool lado_livre(uint16_t distancia) {
     return distancia > LIMIAR_LATERAL_MM;  // DISTANCIA_INVALIDA também conta como livre
 }
@@ -767,6 +790,7 @@ static float lado_longe_da_parede() {
 
 static float sentido_desvio_reta = 0.0f;  // +1 esquerda, -1 direita, 0 sem desvio
 static int res_na_celula = 0;  // rés da reta nesta célula (aumenta o giro e o desvio)
+static bool travou_na_celula = false;  // impulso ou ré nesta célula: arranque menor
 
 static float nivel_recuo() {
     return (float)(res_na_celula < MAX_NIVEL_RECUO ? res_na_celula : MAX_NIVEL_RECUO);
@@ -805,6 +829,7 @@ static void comecar_celula() {
     trecho_travou = false;
     sentido_desvio_reta = 0.0f;
     res_na_celula = 0;
+    travou_na_celula = false;
     estado = ANDANDO;
 }
 
@@ -830,6 +855,7 @@ static void andar() {
         Serial.printf("Reta perdeu força em %ld de %ld contagens: impulso (reforço %.2f).\n",
                       (long)contagem_andada(), (long)contagens_por_celula, reforco);
         inicio_movimento = millis();
+        travou_na_celula = true;
         if (diag_atual.impulsos < 255) diag_atual.impulsos++;
     } else if (acao == DetectorTravamento::RE) {
         if (diag_atual.res < 255) diag_atual.res++;
@@ -896,7 +922,8 @@ static void andar() {
     float correcao = pid_rumo.atualizar(rumo + inclinacao_filtrada + desvio, angulo);
     diag_amostra(distancias.esquerda, distancias.direita, LIMIAR_LATERAL_MM, inclinacao_filtrada,
                  correcao);
-    comandar(velocidade - correcao, velocidade + correcao);
+    comandar(velocidade - correcao, velocidade + correcao,
+             travou_na_celula ? ARRANQUE_DEPOIS_DE_TRAVAR : VELOCIDADE_ARRANQUE);
 }
 
 // Com o robô parado depois da célula: ajusta quanto ele anda depois do freio.
@@ -1037,6 +1064,7 @@ static void recuar_reta() {
 static void retomar_reta() {
     pid_rumo.zerar();
     inicio_movimento = millis();
+    travou_na_celula = true;
     inicio_desvio_reta = millis();
     travamento_reta.reiniciar(millis(), contagem_andada());
     estado = ANDANDO;
@@ -1542,8 +1570,8 @@ static void ler_paredes(bool &frente, bool &direita, bool &esquerda, bool so_fre
         direita = labirinto.temParede(pos_x, pos_y, lado_no_mapa(1));
         esquerda = labirinto.temParede(pos_x, pos_y, lado_no_mapa(3));
     } else {
-        direita = !lado_livre(distancias.direita);
-        esquerda = !lado_livre(distancias.esquerda);
+        direita = distancias.direita <= LIMIAR_PAREDE_DIREITA_MAPA_MM;
+        esquerda = distancias.esquerda <= LIMIAR_PAREDE_ESQUERDA_MAPA_MM;
     }
     if (frente) {
         labirinto.colocarParede(pos_x, pos_y, lado_no_mapa(0));
@@ -1650,7 +1678,7 @@ static void decidir(bool so_frente = false) {
 // adiantado no mapa.
 static int celulas_no_trecho() {
     LeituraTrecho trecho = {contagem_andada(), contagens_por_celula, frente_inicio_celula,
-                            distancias.frente};
+                            distancias.frente, parou_pela_parede};
     return contagem_celulas(trecho, TAMANHO_CELULA_MM);
 }
 
@@ -1815,8 +1843,20 @@ void setup() {
     // LED piscando: calibrando o giroscópio, não mexer no robô.
     Serial.println("Calibrando o giroscópio. Não mexa no robô.");
     digitalWrite(Pinos::LED_STATUS, HIGH);
-    while (!imu_calibrar()) {
-        Serial.println("O robô se mexeu. Calibrando de novo.");
+    // 02/12: na bateria, sem a USB, a placa ficou presa aqui (LED piscando, BOOT sem
+    // efeito, "não terminou o setup"). Depois de TENTATIVAS_CALIBRACAO_NORMAL aceita uma
+    // variação maior; com o MPU6050 sem responder (menos da metade das leituras),
+    // destrava o I2C.
+    for (int tentativa = 1; !imu_calibrar(tentativa <= TENTATIVAS_CALIBRACAO_NORMAL
+                                              ? VARIACAO_CALIBRACAO_NORMAL
+                                              : VARIACAO_CALIBRACAO_FOLGADA);
+         tentativa++) {
+        Serial.printf("O robô se mexeu (variação %.1f graus/s, %d de 200 leituras). "
+                      "Calibrando de novo.\n",
+                      imu_ultima_variacao(), imu_ultimas_validas());
+        if (imu_ultimas_validas() < 100) {
+            destravar_i2c();
+        }
         digitalWrite(Pinos::LED_STATUS, !digitalRead(Pinos::LED_STATUS));
     }
 

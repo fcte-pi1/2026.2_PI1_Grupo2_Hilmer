@@ -32,7 +32,6 @@ constexpr uint32_t PERIODO_AMOSTRA_MS = 5;
 // Calibração: 200 amostras a 200 Hz (1 s). Se a leitura variar mais que isso,
 // o robô se mexeu e o offset é descartado.
 constexpr int AMOSTRAS_CALIBRACAO = 200;
-constexpr float VARIACAO_MAXIMA_CALIBRACAO = 2.0f;  // graus/s
 
 static TwoWire *barramento = nullptr;
 static uint8_t endereco_imu = IMU_ENDERECO_PADRAO;
@@ -117,7 +116,13 @@ bool imu_iniciar(TwoWire &wire, uint8_t endereco) {
     return true;
 }
 
-bool imu_calibrar() {
+static float ultima_variacao = 0.0f;
+static int ultimas_validas = 0;
+
+float imu_ultima_variacao() { return ultima_variacao; }
+int imu_ultimas_validas() { return ultimas_validas; }
+
+bool imu_calibrar(float variacao_max) {
     if (barramento == nullptr) {
         return false;
     }
@@ -138,7 +143,9 @@ bool imu_calibrar() {
         delay(PERIODO_AMOSTRA_MS);
     }
 
-    if (validas < AMOSTRAS_CALIBRACAO / 2 || maximo - minimo > VARIACAO_MAXIMA_CALIBRACAO) {
+    ultimas_validas = validas;
+    ultima_variacao = validas > 0 ? maximo - minimo : 0.0f;
+    if (validas < AMOSTRAS_CALIBRACAO / 2 || maximo - minimo > variacao_max) {
         return false;
     }
     offset_z = soma / validas;
