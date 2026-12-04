@@ -16,6 +16,7 @@ struct LeituraTrecho {
     int32_t contagens_por_celula;
     uint16_t frente_inicio_mm;    // parado, antes de andar (CONTAGEM_SEM_LEITURA se não houver)
     uint16_t frente_fim_mm;       // parado, depois de andar
+    bool parou_na_parede = false; // o trecho terminou pela parede da frente, não pela contagem
 };
 
 // Pela frente vale só com a parede perto nos dois momentos (até esse alcance).
@@ -23,6 +24,12 @@ constexpr uint16_t CONTAGEM_ALCANCE_FRENTE_MM = 400;
 // Abaixo dessa fração de célula pelos encoders, o encoder pode ter falhado: aí a frente,
 // se estiver perto, decide.
 constexpr float CONTAGEM_ENCODER_FALHOU = 0.25f;
+// Parou pela parede da frente depois de andar pelo menos isso de célula: chegou na célula
+// seguinte (estava adiantado no começo do trecho). 02/12: depois de uma curva o robô parou
+// ~80 mm além do centro (frente 145 em vez de ~224); no trecho seguinte andou 0,45 célula
+// até a parede, contou 0 e o mapa ficou uma célula atrás do robô real (o mesmo no 4x4:
+// frente de 133 para 51). Abaixo disso é "parede logo na frente": continua na célula.
+constexpr float CONTAGEM_MINIMA_ATE_PAREDE = 0.35f;
 
 // Células andadas no trecho. Pelos encoders, arredondando; se os encoders quase não
 // contaram mas a frente (perto) mostra uma célula ou mais, vale a frente (encoder solto).

@@ -19,5 +19,10 @@ int contagem_celulas(const LeituraTrecho &l, float tamanho_celula_mm) {
     if (pelo_encoder < CONTAGEM_ENCODER_FALHOU && frente_perto && pela_frente >= 0.75f) {
         return (int)lroundf(pela_frente);
     }
+    // Chegou na parede da frente depois de andar boa parte de uma célula: está no centro
+    // da célula seguinte (o começo do trecho é que estava adiantado).
+    if (l.parou_na_parede && pelo_encoder >= CONTAGEM_MINIMA_ATE_PAREDE && pelo_encoder < 0.5f) {
+        return 1;
+    }
     return (int)lroundf(pelo_encoder);
 }

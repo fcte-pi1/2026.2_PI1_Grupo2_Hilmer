@@ -15,7 +15,13 @@ bool imu_iniciar(TwoWire &wire, uint8_t endereco = IMU_ENDERECO_PADRAO);
 
 // Mede o offset do eixo Z com o robô parado (leva cerca de 1 s).
 // Retorna false se o robô se mexeu durante a medição; nesse caso o offset anterior é mantido.
-bool imu_calibrar();
+// "variacao_max": maior diferença aceita entre as leituras (graus/s); o padrão é 2.
+bool imu_calibrar(float variacao_max = 2.0f);
+
+// Da última calibração: diferença entre a maior e a menor leitura (graus/s) e quantas
+// leituras deram certo (de 200). Para mostrar por que ela falhou.
+float imu_ultima_variacao();
+int imu_ultimas_validas();
 
 // Configura o MPU6050 de novo (depois de o barramento I2C travar ou o módulo perder a
 // alimentação, ele volta em modo sleep) mantendo o offset já calibrado.
